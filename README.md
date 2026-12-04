@@ -4,7 +4,7 @@
 
 ## 实际运行画面
 
-截图来自作者本地工作版本。普通 PNG/JPG/BMP 取反依赖尚未合入默认分支的本地修复；本次仅更新文档与截图，不代表默认分支已经包含该修复。下表会区分本地演示与仓库当前代码。
+截图来自作者本地编译版本（VS2022 + Qt 5.9.7 Win32 构建验证通过）。已包含普通 PNG/JPG/BMP 的 RGB 通道取反与直方图重算修复，支持与 RAW 图像同台多视图对比。
 
 ### 双视图取反对比
 
@@ -26,21 +26,38 @@
 | 图像打开 | 文件选择、拖放；界面列出 PNG/JPG/JPEG/BMP/RAW，具体解码受 Qt 图像插件影响 |
 | 图像交互 | 拖动、以鼠标位置为中心的滚轮缩放，多个视图共享缩放/位置状态 |
 | 鸟瞰导航 | 缩略图与当前可视区域联动 |
-| 图像取反 | 仓库有 RAW 灰度映射反转；普通 QImage 的 RGB 取反为本地工作版修复，尚未合入默认分支 |
+| 图像取反 | 支持 RAW 灰度映射反转，以及普通 PNG/JPG/BMP 的 RGB 通道取反（保留 Alpha）与直方图重算 |
 | 像素查看 | 坐标与像素数值；普通 PNG/JPG/BMP 当前取红色通道，并非所有格式的统一灰度值 |
 | 灰度与直方图 | RAW 读取/灰度映射、RAW 自动亮度；QCustomPlot 显示直方图 |
 | 图片保存 | 使用 QImage 保存当前结果；并非所有格式都完成导出回归 |
 
 注意：界面虽包含去噪参数入口，当前 `imageSever` 未提供对应的 `denoiseImage` 后端方法，不列为已完成能力。ROI 裁剪矫正、Plot Profile 等探索也不作为本版已验收交付。截图展示不等于所有功能、输入格式与异常路径均通过测试。
 
-## 技术结构
+## 技术结构与架构说明
 
-- `qml/`：布局、工具栏、缩放拖放、鸟瞰图和状态反馈。
-- `src/imagesever.*`：通过信号槽连接 QML 界面与图像处理线程。
-- `src/rawimage.*`：QImage/RAW 读取、灰度处理、像素查询、取反与保存。
-- `src/imageprovider.*`：向 Qt Quick 提供图像。
-- `src/qmlplot.*`、`src/qcustomplot.*`：直方图显示。
-- `t2d/`：仓库内置的 Toou2D 控件及本项目适配。
+```mermaid
+flowchart LR
+    QML["QML 视图层 (qml/)<br/>多视图分屏 · 滚轮缩放/拖拽 · 鸟瞰联动 · 像素探针"]
+    Sever["ImageSever (src/imagesever.*)<br/>QML-C++ 调度桥接 · QThread 生命周期管理"]
+    Raw["RawImage (src/rawimage.*)<br/>子线程解码 · 16-bit RAW 映射 · RGB 取反 · 直方图统计"]
+    Prov["ImageProvider (src/imageprovider.*)<br/>向 Qt Quick 提供实时图像纹理"]
+    Plot["QCustomPlot / QmlPlot<br/>灰度直方图实时渲染"]
+
+    QML <-->|"信号槽 / 属性绑定"| Sever
+    Sever -->|"跨线程信号调用"| Raw
+    Raw -->|"sendImage / sendMinMax"| Sever
+    Sever -->|"更新图像缓存"| Prov
+    Prov -->|"image:// 异步取图"| QML
+    Sever -->|"直方图数据"| Plot
+    Plot -->|"QQuickPaintedItem"| QML
+```
+
+- `qml/`：动态行列布局、工具栏、以鼠标为中心的缩放拖放、鸟瞰图和状态反馈。
+- `src/imagesever.*`：作为视图与工作线程之间的调度中枢，通过信号槽连接 QML 界面与 `RawImage` 后台处理线程，避免大图读写与直方图计算阻塞 UI 线程。
+- `src/rawimage.*`：负责 QImage 与 16-bit RAW 读取、灰度映射、自动亮度、像素查询、RGB/RAW 取反、越界保护及图片保存。
+- `src/imageprovider.*`：继承 `QQuickImageProvider`，向 Qt Quick 视图提供按视图索引管理的图像数据。
+- `src/qmlplot.*`、`src/qcustomplot.*`：将 `QCustomPlot` 封装为 QML 可用组件，实时展示当前图像灰度分布直方图。
+- `t2d/`：仓库内置的 Toou2D 控件库及本项目适配。
 
 ## 构建与运行
 
@@ -74,6 +91,6 @@ cmake --build build-cmake --target deploy
 
 ## 验证说明与许可
 
-2026-10-22：根据作者提供的两张运行截图及本地源码核对，更新展示和说明。本轮未重新编译或完成原生应用的全功能回归，不使用其他项目的 CI 徽章代表本项目状态。
+2026-12-04：合入 `src/rawimage.cpp` 普通图像 RGB 取反与直方图重算修复，在 VS2022 + Qt 5.9.7 (Win32) 下通过 CMake 编译验证，并补充模块架构图与公开示例截图说明。本轮未对所有输入格式与异常路径做全量自动化回归。
 
 本仓库公开代码不代表所有依赖与示例素材均采用同一许可证。内置 `src/qcustomplot.h` 声明 GPL v3 或更新版本，不能用原 README 的 Public Domain 表述覆盖。复用前应分别核查 Qt、Toou2D、QCustomPlot 和其他文件自带的许可声明。本次文档更新不替任何依赖或示例图片新增授权。

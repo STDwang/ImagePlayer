@@ -298,19 +298,68 @@ void RawImage::autoImageBySon(int row, int col) {
 }
 
 void RawImage::reverseImageBySon(int row, int col) {
-	std::swap(rawDataList[row][col].tempMin, rawDataList[row][col].tempMax);
-	double unit = (rawDataList[row][col].tempMax - rawDataList[row][col].tempMin) / 256.0;
-	for (int i = 0; i < rawDataList[row][col].pixelCount; i++)
-	{
-		double temp = (rawDataList[row][col].pData16[i] - rawDataList[row][col].tempMin) / unit;
-		if (temp < 0)temp = 0;
-		if (temp > 255)temp = 255;
-		rawDataList[row][col].pData8[i] = uchar(temp);
+	if (row < 0 || row >= int(rawDataList.size())
+		|| col < 0 || col >= int(rawDataList[row].size())) {
+		emit sendReverseTip(false);
+		return;
 	}
-	rawDataList[row][col].isReverse = !rawDataList[row][col].isReverse;
-	rawDataList[row][col].nowImage = QImage(&rawDataList[row][col].pData8[0],
-		int(rawDataList[row][col].nowImage.width()),
-		int(rawDataList[row][col].nowImage.height()),
+
+	RawImageData& data = rawDataList[row][col];
+	if (data.nowImage.isNull()) {
+		emit sendReverseTip(false);
+		return;
+	}
+
+	// PNG/JPG/BMP do not use the RAW pData16/pData8 buffers. Inverting those
+	// empty buffers caused an out-of-bounds access. Preserve alpha and invert
+	// only the RGB channels of the actual QImage instead.
+	if (data.imageType.compare("raw", Qt::CaseInsensitive) != 0) {
+		data.nowImage.invertPixels(QImage::InvertRgb);
+		data.isReverse = !data.isReverse;
+
+		const QImage grayImage = data.nowImage.convertToFormat(QImage::Format_Grayscale8);
+		QVector<int> hist(256, 0);
+		for (int y = 0; y < grayImage.height(); ++y) {
+			const uchar* scanLine = grayImage.constScanLine(y);
+			for (int x = 0; x < grayImage.width(); ++x) {
+				++hist[scanLine[x]];
+			}
+		}
+
+		int histMin = 0;
+		int histMax = 255;
+		while (histMin < 255 && hist[histMin] == 0) ++histMin;
+		while (histMax > 0 && hist[histMax] == 0) --histMax;
+
+		QVariant hisVar;
+		hisVar.setValue(hist);
+		emit sendMinMax(row, col, histMin, histMax, histMin, histMax);
+		emit sendImage(row, col, true, data.nowImage, hisVar);
+		return;
+	}
+
+	if (data.pixelCount <= 0
+		|| data.pData16.size() < size_t(data.pixelCount)
+		|| data.pData8.size() < size_t(data.pixelCount)) {
+		emit sendReverseTip(false);
+		return;
+	}
+
+	std::swap(data.tempMin, data.tempMax);
+	const double unit = (data.tempMax - data.tempMin) / 256.0;
+	for (qint64 i = 0; i < data.pixelCount; ++i) {
+		double temp = qFuzzyIsNull(unit)
+			? data.pData8[size_t(i)]
+			: (data.pData16[size_t(i)] - data.tempMin) / unit;
+		if (temp < 0) temp = 0;
+		if (temp > 255) temp = 255;
+		data.pData8[size_t(i)] = uchar(temp);
+	}
+
+	data.isReverse = !data.isReverse;
+	data.nowImage = QImage(data.pData8.data(),
+		data.nowImage.width(),
+		data.nowImage.height(),
 		QImage::Format_Indexed8);
 	emit sendReverseTip(true);
 }
